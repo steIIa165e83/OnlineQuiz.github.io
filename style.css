@@ -73,6 +73,32 @@ button:disabled {
   font-weight: 700;
 }
 
+#quiz-view {
+  margin-top: 1rem;
+  padding: 1rem;
+  border: 1px solid #d6deea;
+  border-radius: 0.5rem;
+  background: #f8faff;
+}
+
+#question-options {
+  display: grid;
+  gap: 0.5rem;
+  padding-left: 1.5rem;
+}
+
+#question-options li {
+  padding: 0.6rem;
+  border: 1px solid #d6deea;
+  border-radius: 0.4rem;
+  background: #fff;
+}
+
+#remaining-time {
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+
 [hidden] {
   display: none !important;
 }

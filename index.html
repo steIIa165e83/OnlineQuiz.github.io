@@ -26,6 +26,18 @@
     <p>Nickname: <strong id="lobby-nickname"></strong></p>
     <p id="room-status">Checking participation status...</p>
     <p id="lobby-message">Please wait for the instructor to start the quiz.</p>
+    
+    <section id="quiz-view" aria-live="polite">
+      <h3 id="quiz-status">Waiting for the instructor to start the quiz...</h3>
+      <article id="question-panel" hidden>
+        <h4 id="question-number"></h4>
+        <p id="question-text"></p>
+        <p id="time-limit"></p>
+        <p id="remaining-time" role="timer"></p>
+        <ul id="question-options"></ul>
+      </article>
+    </section>
+    
     <button type="button" id="leave-button">Leave Room</button>
   </section>
 

@@ -19,10 +19,21 @@ const roomStatus = document.querySelector("#room-status");
 const lobbyMessage = document.querySelector("#lobby-message");
 const leaveButton = document.querySelector("#leave-button");
 
+const quizStatus = document.querySelector("#quiz-status");
+const questionPanel = document.querySelector("#question-panel");
+const questionNumber = document.querySelector("#question-number");
+const questionText = document.querySelector("#question-text");
+const timeLimit = document.querySelector("#time-limit");
+const remainingTime = document.querySelector("#remaining-time");
+const questionOptions = document.querySelector("#question-options");
+
 let currentParticipant = null;
 let pollingEnabled = false;
 let pollingTimer = null;
 let activeStatusRequest = null;
+let pollingGeneration = 0;
+let countdownTimer = null;
+let renderedQuestionKey = null;
 
 function normalizeRoomCode(roomCode) {
   return roomCode.trim().toUpperCase();
@@ -113,6 +124,13 @@ async function requestRoom(roomCode, signal) {
   return fetch(`${API_BASE_URL}/rooms/${encodeURIComponent(roomCode)}`, { signal });
 }
 
+async function requestStudentQuiz(roomCode, studentId, signal) {
+  return fetch(
+    `${API_BASE_URL}/rooms/${encodeURIComponent(roomCode)}/students/${encodeURIComponent(studentId)}/quiz`,
+    { signal }
+  );
+}
+
 async function restoreSavedParticipant() {
   // Auto-fill room code from invite link (e.g. ?room=ABC123)
   const params = new URLSearchParams(window.location.search);
@@ -193,8 +211,90 @@ function displayRoomStatus(status) {
   return true;
 }
 
-async function pollRoomStatus(roomCode) {
-  if (!pollingEnabled) {
+function clearQuestion() {
+  stopCountdown();
+  renderedQuestionKey = null;
+  questionPanel.hidden = true;
+  questionOptions.replaceChildren();
+}
+
+function updateRemainingTime(deadline) {
+  const deadlineMilliseconds = Date.parse(deadline);
+  if (!Number.isFinite(deadlineMilliseconds)) {
+    remainingTime.textContent = "Remaining time: unavailable";
+    return;
+  }
+
+  const secondsLeft = Math.max(0, Math.ceil((deadlineMilliseconds - Date.now()) / 1000));
+  remainingTime.textContent = `Remaining time: ${secondsLeft} seconds`;
+}
+
+function displayActiveQuestion(question) {
+  if (!question || typeof question !== "object") {
+    throw new Error("The active question response is invalid.");
+  }
+
+  const key = `${question.question_id}:${question.current_question_index}:${question.question_deadline_at}`;
+  if (renderedQuestionKey === key) {
+    return;
+  }
+
+  clearQuestion();
+  renderedQuestionKey = key;
+  questionNumber.textContent = Number.isInteger(question.current_question_index)
+    ? `Question ${question.current_question_index}`
+    : "Question";
+  questionText.textContent = typeof question.question === "string" ? question.question : "";
+  timeLimit.textContent = Number.isFinite(question.duration_seconds)
+    ? `Time limit: ${question.duration_seconds} seconds`
+    : "";
+
+  for (const [letter, value] of [
+    ["A", question.option_A],
+    ["B", question.option_B],
+    ["C", question.option_C],
+    ["D", question.option_D],
+  ]) {
+    if (typeof value !== "string" || value.trim() === "") {
+      continue;
+    }
+    const option = document.createElement("li");
+    option.textContent = `${letter}. ${value}`;
+    questionOptions.append(option);
+  }
+
+  questionPanel.hidden = false;
+  updateRemainingTime(question.question_deadline_at);
+  if (Number.isFinite(Date.parse(question.question_deadline_at))) {
+    countdownTimer = setInterval(() => updateRemainingTime(question.question_deadline_at), 1000);
+  }
+}
+
+function displayQuizState(state) {
+  if (!state || typeof state.quiz_status !== "string") {
+    throw new Error("The quiz status response is invalid.");
+  }
+
+  if (state.quiz_status === "question_active") {
+    quizStatus.textContent = "Question in progress";
+    displayActiveQuestion(state.question);
+    return;
+  }
+
+  clearQuestion();
+  if (state.quiz_status === "not_started") {
+    quizStatus.textContent = "Waiting for the instructor to start the quiz...";
+  } else if (state.quiz_status === "question_closed") {
+    quizStatus.textContent = "This question has closed. Please wait for the next question.";
+  } else if (state.quiz_status === "finished") {
+    quizStatus.textContent = "The quiz has finished. Thank you for participating.";
+  } else {
+    throw new Error("The quiz status is not recognized.");
+  }
+}
+
+async function pollRoomStatus(roomCode, studentId, generation) {
+  if (!pollingEnabled || generation !== pollingGeneration || activeStatusRequest) {
     return;
   }
 
@@ -207,14 +307,51 @@ async function pollRoomStatus(roomCode) {
     const response = await requestRoom(roomCode, controller.signal);
     if (response.ok) {
       const room = await response.json();
-      shouldContinue = displayRoomStatus(room.status);
-    } else {
+      if (
+        pollingEnabled &&
+        generation === pollingGeneration &&
+        currentParticipant?.room_code === roomCode &&
+        currentParticipant?.student_id === studentId
+      ) {
+        shouldContinue = displayRoomStatus(room.status);
+      }
+    } else if (pollingEnabled && generation === pollingGeneration) {
       roomStatus.textContent = "Could not retrieve room status. Retrying...";
     }
+
+    if (
+      pollingEnabled &&
+      generation === pollingGeneration &&
+      currentParticipant?.room_code === roomCode &&
+      currentParticipant?.student_id === studentId
+    ) {
+      const quizResponse = await requestStudentQuiz(roomCode, studentId, controller.signal);
+      if (quizResponse.ok) {
+        const quizState = await quizResponse.json();
+        if (pollingEnabled && generation === pollingGeneration) {
+          displayQuizState(quizState);
+          if (quizState.quiz_status === "finished") {
+            shouldContinue = false;
+          }
+        }
+      } else if (quizResponse.status === 404) {
+        const errorBody = await quizResponse.json().catch(() => null);
+        if (pollingEnabled && generation === pollingGeneration) {
+          if (errorBody?.detail === "Quiz is not configured for this room") {
+            clearQuestion();
+            quizStatus.textContent = "Waiting for the instructor to start the quiz...";
+          } else {
+            quizStatus.textContent = "Could not retrieve quiz status. Retrying...";
+          }
+        }
+      } else if (pollingEnabled && generation === pollingGeneration) {
+        quizStatus.textContent = "Could not retrieve quiz status. Retrying...";
+      }
+    }
   } catch (error) {
-    if (error.name === "AbortError" && pollingEnabled) {
+    if (error.name === "AbortError" && pollingEnabled && generation === pollingGeneration) {
       roomStatus.textContent = "Request timed out. Retrying...";
-    } else if (error.name !== "AbortError") {
+    } else if (error.name !== "AbortError" && pollingEnabled && generation === pollingGeneration) {
       console.error(error);
       roomStatus.textContent = "Could not connect to the server. Retrying...";
     }
@@ -223,8 +360,11 @@ async function pollRoomStatus(roomCode) {
     if (activeStatusRequest === controller) {
       activeStatusRequest = null;
     }
-    if (pollingEnabled && shouldContinue) {
-      pollingTimer = setTimeout(() => pollRoomStatus(roomCode), ROOM_POLL_INTERVAL_MS);
+    if (pollingEnabled && shouldContinue && generation === pollingGeneration) {
+      pollingTimer = setTimeout(
+        () => pollRoomStatus(roomCode, studentId, generation),
+        ROOM_POLL_INTERVAL_MS
+      );
     }
   }
 }
